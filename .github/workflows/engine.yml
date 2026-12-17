@@ -19,6 +19,8 @@ name: Build moonlight-embedded engine
 # Patches (applied in filename order):
 #   sdl-buffer-1.patch    SDL_BUFFER_FRAMES 2 -> 1 (one less frame of latency)
 #   latency-debug.patch   MOONLIGHT_LATENCY_DEBUG=1 prints client latency
+#   pair-ignore-paired-status.patch  always run the PIN exchange (Moonshine
+#                         reports PairStatus 1 to unpaired certs over HTTPS)
 #
 # Output artifact engine-aarch64: moonlight, libs/, manifest.txt, the applied
 # patches and the build logs. manifest.txt maps every file to the pak path it

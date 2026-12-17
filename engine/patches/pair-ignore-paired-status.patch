@@ -1,0 +1,20 @@
+diff --git a/libgamestream/client.c b/libgamestream/client.c
+index 3039e0f..9059b38 100644
+--- a/libgamestream/client.c
++++ b/libgamestream/client.c
+@@ -437,12 +437,9 @@ int gs_pair(PSERVER_DATA server, char* pin) {
+   char* client_pairing_secret_hex = NULL;
+   PHTTP_DATA data = NULL;
+ 
+-  if (server->paired) {
+-    gs_error = "Already paired";
+-    ret = GS_WRONG_STATE;
+-    goto cleanup;
+-  }
+-
++  /* Always run the PIN exchange. Some hosts (Moonshine) report
++   * PairStatus 1 over HTTPS to any client certificate, so the
++   * "already paired" status is not trustworthy here. */
+   unsigned char salt_data[16];
+   char salt_hex[SIZEOF_AS_HEX_STR(salt_data)];
+   RAND_bytes(salt_data, sizeof(salt_data));
