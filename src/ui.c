@@ -526,13 +526,13 @@ void show_settings(void)
     }
 
     ap_option codec_opts[] = {
-        { .label = "Auto",  .value = "auto" },
-        { .label = "H.264", .value = "h264" },
         { .label = "HEVC",  .value = "hevc" },
+        { .label = "H.264", .value = "h264" },
+        { .label = "Auto (engine picks)", .value = "auto" },
     };
     int codec_sel = 0;
     if (strcmp(cfg.codec, "h264") == 0) codec_sel = 1;
-    else if (strcmp(cfg.codec, "hevc") == 0) codec_sel = 2;
+    else if (strcmp(cfg.codec, "auto") == 0) codec_sel = 2;
 
     ap_options_item items[] = {
         {

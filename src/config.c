@@ -53,7 +53,7 @@ ml_config load_config(void)
         .height        = 768,
         .fps           = 60,
         .bitrate       = 20000,
-        .codec         = "auto",
+        .codec         = "hevc",
         .active_server = -1,
         .server_count  = 0,
     };
