@@ -23,6 +23,7 @@ typedef struct {
     int  height;
     int  fps;
     int  bitrate;
+    char codec[8];   /* auto | h264 | hevc */
     int  active_server;
     int  server_count;
     ml_server servers[ML_MAX_SERVERS];

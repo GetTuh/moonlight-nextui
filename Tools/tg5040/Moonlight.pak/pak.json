@@ -1,6 +1,6 @@
 {
   "id": "4fuu.moonlight",
-  "name": "Moonlight",
+  "name": "Moonlight TSP",
   "version": "v0.4.1",
   "type": "TOOL",
   "description": "Stream games from your PC with native-resolution support. Rebuilt Apostrophe wrapper with the bundled spruce moonlight-embedded engine; pair, manage servers, and launch streams from a native NextUI interface.",

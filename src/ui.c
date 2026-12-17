@@ -499,7 +499,7 @@ void show_settings(void)
 
     ap_option res_opts[] = {
         { .label = "1024x768 (Brick native)", .value = "1024x768" },
-        { .label = "1280x720 (720p)",         .value = "1280x720" },
+        { .label = "1280x720 (Smart Pro native)", .value = "1280x720" },
         { .label = "640x480 (low)",            .value = "640x480"  },
     };
     int res_sel = 0;
@@ -525,6 +525,15 @@ void show_settings(void)
         }
     }
 
+    ap_option codec_opts[] = {
+        { .label = "Auto",  .value = "auto" },
+        { .label = "H.264", .value = "h264" },
+        { .label = "HEVC",  .value = "hevc" },
+    };
+    int codec_sel = 0;
+    if (strcmp(cfg.codec, "h264") == 0) codec_sel = 1;
+    else if (strcmp(cfg.codec, "hevc") == 0) codec_sel = 2;
+
     ap_options_item items[] = {
         {
             .label = "Resolution",
@@ -547,6 +556,13 @@ void show_settings(void)
             .option_count = 9,
             .selected_option = br_sel,
         },
+        {
+            .label = "Codec",
+            .type  = AP_OPT_STANDARD,
+            .options = codec_opts,
+            .option_count = 3,
+            .selected_option = codec_sel,
+        },
     };
 
     ap_footer_item footer[] = {
@@ -558,7 +574,7 @@ void show_settings(void)
     ap_options_list_opts opts = {
         .title = "Settings",
         .items = items,
-        .item_count = 3,
+        .item_count = 4,
         .footer = footer,
         .footer_count = 3,
         .confirm_button = AP_BTN_A,
@@ -579,9 +595,11 @@ void show_settings(void)
 
     cfg.fps = atoi(fps_opts[items[1].selected_option].value);
     cfg.bitrate = atoi(bitrate_opts[items[2].selected_option].value);
+    snprintf(cfg.codec, sizeof(cfg.codec), "%s",
+             codec_opts[items[3].selected_option].value);
 
-    ap_log("ui: saving settings res=%dx%d fps=%d bitrate=%d",
-           cfg.width, cfg.height, cfg.fps, cfg.bitrate);
+    ap_log("ui: saving settings res=%dx%d fps=%d bitrate=%d codec=%s",
+           cfg.width, cfg.height, cfg.fps, cfg.bitrate, cfg.codec);
 
     if (save_config(&cfg) != 0)
         show_error("Could not save settings.");

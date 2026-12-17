@@ -12,6 +12,9 @@
 #include <signal.h>
 #include <poll.h>
 #include <time.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <linux/input.h>
 
 /*
  * The engine is a child process group. Keep its pid in a process-wide slot so
@@ -57,6 +60,46 @@ static void engine_signal_handler(int sig)
 
     signal(sig, SIG_DFL);
     raise(sig);
+}
+
+/*
+ * Hold Menu to end the stream. The engine owns the screen while streaming and
+ * the system HOME panel needs devserv, which stock NextUI does not run, so
+ * nothing else can end a stream from the handheld. A short press still
+ * reaches the host as the Guide button: the key state is read with
+ * EVIOCGKEY, which does not consume the event queue.
+ */
+#define HOME_HOLD_MS 1500
+
+static int s_home_fd = -1;
+static int s_home_searched;
+
+static int home_key_down(void)
+{
+    unsigned char bits[KEY_MAX / 8 + 1];
+
+    if (!s_home_searched) {
+        s_home_searched = 1;
+        for (int i = 0; i < 32 && s_home_fd < 0; i++) {
+            char path[32];
+            snprintf(path, sizeof(path), "/dev/input/event%d", i);
+            int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+            if (fd < 0) continue;
+            memset(bits, 0, sizeof(bits));
+            if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(bits)), bits) >= 0 &&
+                (bits[KEY_HOMEPAGE / 8] & (1 << (KEY_HOMEPAGE % 8)))) {
+                s_home_fd = fd;
+                ap_log("moonlight: hold Menu to end the stream (%s)", path);
+            } else {
+                close(fd);
+            }
+        }
+    }
+    if (s_home_fd < 0) return 0;
+
+    memset(bits, 0, sizeof(bits));
+    if (ioctl(s_home_fd, EVIOCGKEY(sizeof(bits)), bits) < 0) return 0;
+    return (bits[KEY_HOMEPAGE / 8] & (1 << (KEY_HOMEPAGE % 8))) != 0;
 }
 
 static void parse_pin(const char *line, char *pin_out, int pin_size)
@@ -350,6 +393,11 @@ int ml_stream(const ml_config *cfg, const char *app_name)
     snprintf(fps, sizeof(fps), "%d", cfg->fps);
     snprintf(bitrate, sizeof(bitrate), "%d", cfg->bitrate);
 
+    /* "auto" leaves the choice to the engine, which offers H.264 only on
+     * the SDL platform; the Cedar decoder handles HEVC too. */
+    int pick_codec = strcmp(cfg->codec, "h264") == 0 ||
+                     strcmp(cfg->codec, "hevc") == 0;
+
     char *const argv[] = {
         "moonlight", "stream", (char *)host,
         "-app", (char *)app_name,
@@ -357,11 +405,13 @@ int ml_stream(const ml_config *cfg, const char *app_name)
         "-height", height,
         "-fps", fps,
         "-bitrate", bitrate,
+        pick_codec ? "-codec" : NULL, (char *)cfg->codec,
         NULL,
     };
 
-    ap_log("moonlight: launching stream: %s -app '%s' %dx%d@%d %dkbps",
-           host, app_name, cfg->width, cfg->height, cfg->fps, cfg->bitrate);
+    ap_log("moonlight: launching stream: %s -app '%s' %dx%d@%d %dkbps codec=%s",
+           host, app_name, cfg->width, cfg->height, cfg->fps, cfg->bitrate,
+           cfg->codec);
 
     /* The menu runs at AP_CPU_SPEED_MENU (~600MHz), which cannot feed the
      * engine's receive/decode thread: the kernel UDP buffer overflows and the
@@ -403,6 +453,7 @@ int ml_stream(const ml_config *cfg, const char *app_name)
     int status = 0;
     bool reaped = false;
     bool quit_requested = false;
+    unsigned home_held_ms = 0;
 
     for (;;) {
         if (s_engine_signal) {
@@ -434,6 +485,15 @@ int ml_stream(const ml_config *cfg, const char *app_name)
 
         if (nextui_coop_quit_requested()) {
             ap_log("moonlight: cooperation requested stream end");
+            quit_requested = true;
+            terminate_stream(pid, 1);
+            reaped = true;
+            break;
+        }
+
+        home_held_ms = home_key_down() ? home_held_ms + 100 : 0;
+        if (home_held_ms >= HOME_HOLD_MS) {
+            ap_log("moonlight: Menu held; ending the stream");
             quit_requested = true;
             terminate_stream(pid, 1);
             reaped = true;
