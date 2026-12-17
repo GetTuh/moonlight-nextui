@@ -23,6 +23,7 @@ static void run_app(void)
             return;
         switch (action) {
         case MAIN_ACTION_STREAM:   stream_flow();    break;
+        case MAIN_ACTION_WAKE:     wake_flow();      break;
         case MAIN_ACTION_PAIR:     pair_flow();       break;
         case MAIN_ACTION_SERVERS:  servers_flow();    break;
         case MAIN_ACTION_SETTINGS: show_settings();   break;

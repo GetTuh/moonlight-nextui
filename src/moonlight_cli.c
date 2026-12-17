@@ -15,6 +15,10 @@
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <linux/input.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <ctype.h>
 
 /*
  * The engine is a child process group. Keep its pid in a process-wide slot so
@@ -72,7 +76,35 @@ static void engine_signal_handler(int sig)
 #define HOME_HOLD_MS 1500
 
 static int s_home_fd = -1;
+static int s_home_code;
 static int s_home_searched;
+
+#define KEYBIT(bits, code) ((bits)[(code) / 8] & (1 << ((code) % 8)))
+
+/* Brick Pro: KEY_HOMEPAGE on the TRIMUI Player1 node. Smart Pro: Menu is the
+ * pad's BTN_MODE (the host sees it as Guide). Prefer KEY_HOMEPAGE. */
+static int find_home_key(int code)
+{
+    unsigned char bits[KEY_MAX / 8 + 1];
+
+    for (int i = 0; i < 32; i++) {
+        char path[32];
+        snprintf(path, sizeof(path), "/dev/input/event%d", i);
+        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) continue;
+        memset(bits, 0, sizeof(bits));
+        if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(bits)), bits) >= 0 &&
+            KEYBIT(bits, code)) {
+            s_home_fd = fd;
+            s_home_code = code;
+            ap_log("moonlight: hold Menu to end the stream (%s, key %d)",
+                   path, code);
+            return 1;
+        }
+        close(fd);
+    }
+    return 0;
+}
 
 static int home_key_down(void)
 {
@@ -80,26 +112,14 @@ static int home_key_down(void)
 
     if (!s_home_searched) {
         s_home_searched = 1;
-        for (int i = 0; i < 32 && s_home_fd < 0; i++) {
-            char path[32];
-            snprintf(path, sizeof(path), "/dev/input/event%d", i);
-            int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-            if (fd < 0) continue;
-            memset(bits, 0, sizeof(bits));
-            if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(bits)), bits) >= 0 &&
-                (bits[KEY_HOMEPAGE / 8] & (1 << (KEY_HOMEPAGE % 8)))) {
-                s_home_fd = fd;
-                ap_log("moonlight: hold Menu to end the stream (%s)", path);
-            } else {
-                close(fd);
-            }
-        }
+        if (!find_home_key(KEY_HOMEPAGE) && !find_home_key(BTN_MODE))
+            ap_log("moonlight: no Menu key found; use Start+Select+L1+R1");
     }
     if (s_home_fd < 0) return 0;
 
     memset(bits, 0, sizeof(bits));
     if (ioctl(s_home_fd, EVIOCGKEY(sizeof(bits)), bits) < 0) return 0;
-    return (bits[KEY_HOMEPAGE / 8] & (1 << (KEY_HOMEPAGE % 8))) != 0;
+    return KEYBIT(bits, s_home_code) != 0;
 }
 
 static void parse_pin(const char *line, char *pin_out, int pin_size)
@@ -519,3 +539,91 @@ int ml_stream(const ml_config *cfg, const char *app_name)
     return -1;
 }
 
+
+/* ── Wake-on-LAN ─────────────────────────────────────────────── */
+
+static int parse_mac(const char *mac, unsigned char out[6])
+{
+    unsigned v[6];
+    if (sscanf(mac, "%2x:%2x:%2x:%2x:%2x:%2x",
+               &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) != 6 &&
+        sscanf(mac, "%2x-%2x-%2x-%2x-%2x-%2x",
+               &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) != 6)
+        return -1;
+    for (int i = 0; i < 6; i++) out[i] = (unsigned char)v[i];
+    return 0;
+}
+
+int ml_wake(const char *mac)
+{
+    unsigned char hw[6], pkt[102];
+    if (!mac || parse_mac(mac, hw) != 0) return -1;
+
+    memset(pkt, 0xff, 6);
+    for (int i = 0; i < 16; i++)
+        memcpy(pkt + 6 + i * 6, hw, 6);
+
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
+    int on = 1;
+    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, sizeof(on));
+
+    int sent = 0;
+    static const unsigned short ports[] = { 9, 7 };
+    for (int round = 0; round < 3; round++) {
+        for (unsigned p = 0; p < sizeof(ports) / sizeof(ports[0]); p++) {
+            struct sockaddr_in to = { .sin_family = AF_INET,
+                                      .sin_port = htons(ports[p]),
+                                      .sin_addr.s_addr = htonl(INADDR_BROADCAST) };
+            if (sendto(fd, pkt, sizeof(pkt), 0, (struct sockaddr *)&to, sizeof(to)) == (ssize_t)sizeof(pkt))
+                sent++;
+        }
+        usleep(50 * 1000);
+    }
+    close(fd);
+    ap_log("wol: magic packet for %s sent %d times", mac, sent);
+    return sent > 0 ? 0 : -1;
+}
+
+/* The PC's MAC from the kernel's ARP cache: Moonshine reports
+ * 00:00:00:00:00:00 in serverinfo, so learn it after a successful contact. */
+int ml_learn_mac(const char *host, char *mac_out, int mac_size)
+{
+    FILE *f = fopen("/proc/net/arp", "r");
+    if (!f) return -1;
+    char line[256], ip[64], hw[32], flags[16];
+    int found = -1;
+    if (!fgets(line, sizeof(line), f)) { fclose(f); return -1; }  /* header */
+    while (fgets(line, sizeof(line), f)) {
+        if (sscanf(line, "%63s %*s %15s %31s", ip, flags, hw) != 3) continue;
+        if (strcmp(ip, host) != 0) continue;
+        if (strcmp(hw, "00:00:00:00:00:00") == 0 || strtol(flags, NULL, 16) == 0) continue;
+        for (char *c = hw; *c; c++) *c = (char)tolower((unsigned char)*c);
+        snprintf(mac_out, mac_size, "%s", hw);
+        found = 0;
+        break;
+    }
+    fclose(f);
+    return found;
+}
+
+int ml_host_up(const char *host, int timeout_ms)
+{
+    struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(47989) };
+    if (inet_pton(AF_INET, host, &to.sin_addr) != 1) return 0;
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return 0;
+    int up = 0;
+    if (connect(fd, (struct sockaddr *)&to, sizeof(to)) == 0) {
+        up = 1;
+    } else if (errno == EINPROGRESS) {
+        struct pollfd p = { .fd = fd, .events = POLLOUT };
+        if (poll(&p, 1, timeout_ms) == 1) {
+            int err = 0; socklen_t len = sizeof(err);
+            getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
+            up = err == 0;
+        }
+    }
+    close(fd);
+    return up;
+}

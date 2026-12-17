@@ -16,6 +16,7 @@ typedef struct {
 typedef struct {
     char name[ML_MAX_NAME];
     char host[ML_MAX_IP];
+    char mac[18];    /* aa:bb:cc:dd:ee:ff, learned from ARP; "" if unknown */
 } ml_server;
 
 typedef struct {
@@ -42,11 +43,18 @@ int  ml_pair(const char *host, char *pin_out, int pin_size,
 int  ml_list_apps(const char *host, ml_app *apps, int max_apps, int *interrupt);
 int  ml_stream(const ml_config *cfg, const char *app_name);
 
+/* ── Wake-on-LAN ─────────────────────────────────────────────── */
+
+int  ml_wake(const char *mac);                    /* 0 if a packet was sent */
+int  ml_learn_mac(const char *host, char *mac_out, int mac_size);
+int  ml_host_up(const char *host, int timeout_ms); /* 1 if 47989 accepts */
+
 /* ── ui.c ────────────────────────────────────────────────────── */
 
 typedef enum {
     MAIN_ACTION_QUIT = 0,
     MAIN_ACTION_STREAM,
+    MAIN_ACTION_WAKE,
     MAIN_ACTION_PAIR,
     MAIN_ACTION_SERVERS,
     MAIN_ACTION_SETTINGS,
@@ -54,6 +62,7 @@ typedef enum {
 
 main_action show_main_menu(void);
 void        stream_flow(void);
+void        wake_flow(void);
 void        pair_flow(void);
 void        servers_flow(void);
 void        show_settings(void);

@@ -100,6 +100,8 @@ ml_config load_config(void)
                     snprintf(cfg.servers[idx].name, sizeof(cfg.servers[idx].name), "%s", val);
                 else if (strcmp(field, "host") == 0)
                     snprintf(cfg.servers[idx].host, sizeof(cfg.servers[idx].host), "%s", val);
+                else if (strcmp(field, "mac") == 0)
+                    snprintf(cfg.servers[idx].mac, sizeof(cfg.servers[idx].mac), "%s", val);
             }
         }
     }
@@ -138,6 +140,8 @@ int save_config(const ml_config *cfg)
     for (int i = 0; i < cfg->server_count; i++) {
         fprintf(f, "server.%d.name = %s\n", i, cfg->servers[i].name);
         fprintf(f, "server.%d.host = %s\n", i, cfg->servers[i].host);
+        if (cfg->servers[i].mac[0])
+            fprintf(f, "server.%d.mac = %s\n", i, cfg->servers[i].mac);
     }
 
     fclose(f);

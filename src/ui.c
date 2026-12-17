@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* ── Helpers ─────────────────────────────────────────────────── */
 
@@ -69,6 +70,7 @@ main_action show_main_menu(void)
 
     ap_list_item items[] = {
         { .label = "Stream",  .trailing_text = srv ? srv->name : NULL },
+        AP_LIST_ITEM("Wake PC",  NULL),
         AP_LIST_ITEM("Pair",     NULL),
         AP_LIST_ITEM("Servers",  NULL),
         AP_LIST_ITEM("Settings", NULL),
@@ -84,7 +86,7 @@ main_action show_main_menu(void)
     else
         snprintf(help, sizeof(help), "No server configured. Go to Servers to add one.");
 
-    ap_list_opts opts = ap_list_default_opts("Moonlight", items, 4);
+    ap_list_opts opts = ap_list_default_opts("Moonlight", items, 5);
     opts.footer = footer;
     opts.footer_count = 2;
     opts.help_text = help;
@@ -96,9 +98,10 @@ main_action show_main_menu(void)
 
     switch (result.selected_index) {
     case 0: return MAIN_ACTION_STREAM;
-    case 1: return MAIN_ACTION_PAIR;
-    case 2: return MAIN_ACTION_SERVERS;
-    case 3: return MAIN_ACTION_SETTINGS;
+    case 1: return MAIN_ACTION_WAKE;
+    case 2: return MAIN_ACTION_PAIR;
+    case 3: return MAIN_ACTION_SERVERS;
+    case 4: return MAIN_ACTION_SETTINGS;
     default: return MAIN_ACTION_QUIT;
     }
 }
@@ -172,6 +175,100 @@ static int list_worker(void *userdata)
     return (d->count >= 0) ? 0 : -1;
 }
 
+/* ── Wake-on-LAN ─────────────────────────────────────────────── */
+
+typedef struct {
+    char host[ML_MAX_IP];
+    int *interrupt;
+    int  up;
+} wake_wait_data;
+
+static int wake_wait_worker(void *userdata)
+{
+    wake_wait_data *d = (wake_wait_data *)userdata;
+    /* A desktop PC takes 10-40 s from S3/S5 to a listening Moonshine. */
+    for (int i = 0; i < 90 && !*d->interrupt; i++) {
+        if (ml_host_up(d->host, 1000)) { d->up = 1; return AP_OK; }
+        usleep(500 * 1000);
+    }
+    return AP_OK;
+}
+
+/* Send the packet and wait for Moonshine. Returns 1 when the PC answers. */
+static int wake_and_wait(const ml_server *srv)
+{
+    if (!srv->mac[0]) {
+        show_error("PC's MAC address is not known yet.\n\n"
+                   "Connect once while the PC is on\n"
+                   "(or add server.N.mac to config.txt).");
+        return 0;
+    }
+    if (ml_wake(srv->mac) != 0) {
+        show_error("Could not send the wake packet.\n\nIs Wi-Fi connected?");
+        return 0;
+    }
+
+    int interrupt = 0;
+    wake_wait_data wd = { .interrupt = &interrupt };
+    snprintf(wd.host, sizeof(wd.host), "%s", srv->host);
+    char msg[256];
+    snprintf(msg, sizeof(msg), "Waking %s...", srv->name);
+    ap_process_opts proc = {
+        .message          = msg,
+        .interrupt_signal = &interrupt,
+        .interrupt_button = AP_BTN_B,
+    };
+    (void)ap_process_message(&proc, wake_wait_worker, &wd);
+    if (interrupt) return 0;
+    if (!wd.up)
+        show_error("PC did not wake up.\n\nCheck Wake-on-LAN in the BIOS\nand on the network card.");
+    return wd.up;
+}
+
+void wake_flow(void)
+{
+    ml_config cfg = load_config();
+    const ml_server *srv = active_server(&cfg);
+    if (!srv) {
+        show_error("No server configured.\n\nGo to Servers to add one.");
+        return;
+    }
+    if (ml_host_up(srv->host, 700)) {
+        show_info("PC is already awake.");
+        return;
+    }
+    if (wake_and_wait(srv))
+        show_info("PC is awake.");
+}
+
+/* Remember the PC's MAC after a successful contact. */
+static void learn_mac(ml_config *cfg)
+{
+    ml_server *srv = &cfg->servers[cfg->active_server];
+    char mac[18];
+    if (ml_learn_mac(srv->host, mac, sizeof(mac)) != 0) return;
+    if (strcmp(mac, srv->mac) == 0) return;
+    snprintf(srv->mac, sizeof(srv->mac), "%s", mac);
+    ap_log("wol: learned MAC %s for %s", mac, srv->host);
+    save_config(cfg);
+}
+
+static int list_apps_once(const ml_server *srv, list_worker_data *wd, int *interrupt)
+{
+    memset(wd, 0, sizeof(*wd));
+    snprintf(wd->host, sizeof(wd->host), "%s", srv->host);
+    wd->interrupt = interrupt;
+
+    char msg[256];
+    snprintf(msg, sizeof(msg), "Querying apps on %s", srv->name);
+    ap_process_opts proc = {
+        .message          = msg,
+        .interrupt_signal = interrupt,
+        .interrupt_button = AP_BTN_B,
+    };
+    return ap_process_message(&proc, list_worker, wd);
+}
+
 void stream_flow(void)
 {
     ml_config cfg = load_config();
@@ -182,20 +279,29 @@ void stream_flow(void)
     }
 
     int interrupt = 0;
-    list_worker_data wd = {0};
-    snprintf(wd.host, sizeof(wd.host), "%s", srv->host);
-    wd.interrupt = &interrupt;
+    static list_worker_data wd;
 
-    char msg[256];
-    snprintf(msg, sizeof(msg), "Querying apps on %s", srv->name);
-    ap_process_opts proc = {
-        .message          = msg,
-        .interrupt_signal = &interrupt,
-        .interrupt_button = AP_BTN_B,
-    };
-    int rc = ap_process_message(&proc, list_worker, &wd);
+    /* Asleep PC: offer Wake-on-LAN first instead of a slow failed query. */
+    if (srv->mac[0] && !ml_host_up(srv->host, 700)) {
+        if (!show_confirm("PC is not responding.\n\nWake it up?", "Wake"))
+            return;
+        if (!wake_and_wait(srv))
+            return;
+        sleep(3);   /* Moonshine answers TCP before its app list is ready */
+    }
+
+    int rc = list_apps_once(srv, &wd, &interrupt);
 
     if (interrupt) return;
+
+    if ((rc != AP_OK || wd.count <= 0) && !srv->mac[0] &&
+        !ml_host_up(srv->host, 700)) {
+        show_error("PC is not responding.\n\nWake-on-LAN needs one connection\nwhile the PC is on to learn its MAC.");
+        return;
+    }
+
+    if (rc == AP_OK && wd.count > 0)
+        learn_mac(&cfg);
 
     if (rc != AP_OK || wd.count <= 0) {
         show_error("Could not retrieve app list.\n\nMake sure the host is paired\nand reachable.");
