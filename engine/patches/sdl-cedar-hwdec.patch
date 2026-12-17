@@ -956,10 +956,10 @@ index ac21082..6cc6ead 100644
        fprintf(stderr, "Platform '%s' not found\n", config.platform);
 diff --git a/src/video/cedar_sdl.c b/src/video/cedar_sdl.c
 new file mode 100644
-index 0000000..a861323
+index 0000000..325097d
 --- /dev/null
 +++ b/src/video/cedar_sdl.c
-@@ -0,0 +1,503 @@
+@@ -0,0 +1,523 @@
 +/*
 + * Cedar hardware decode for the SDL backend.
 + *
@@ -1026,6 +1026,7 @@ index 0000000..a861323
 +  size_t pps_len;
 +  struct segs segs;
 +  unsigned long no_picture_run;
++  int size_logged;
 +  int pending_frames;       /* submitted frames not yet decoded */
 +  uint64_t receive_ms;      /* receive time of the frame being decoded */
 +  int logged;               /* one-off reports already made */
@@ -1189,6 +1190,13 @@ index 0000000..a861323
 +    *w = p->nRightOffset - p->nLeftOffset;
 +    *h = p->nBottomOffset - p->nTopOffset;
 +  }
++  /* HEVC pads the coded size to its block size (720 -> 736/768). Without a
++   * reported crop, keep the requested size: the padding is at the bottom and
++   * right, and the YV12 planes are only that big. */
++  if (C.cfg.width > 0 && *w > C.cfg.width && *w - C.cfg.width < 64)
++    *w = C.cfg.width;
++  if (C.cfg.height > 0 && *h > C.cfg.height && *h - C.cfg.height < 64)
++    *h = C.cfg.height;
 +}
 +
 +/*
@@ -1287,7 +1295,19 @@ index 0000000..a861323
 +  }
 +  C.no_picture_run = 0;
 +
-+  if (latest->nWidth > C.cfg.width || latest->nHeight > C.cfg.height) {
++  /* Compare the visible size, not nWidth/nHeight: HEVC pads the coded size,
++   * and treating that as growth rebuilt the decoder on every frame. */
++  int vx, vy, vw, vh;
++  picture_rect(latest, &vx, &vy, &vw, &vh);
++  if (!C.size_logged) {
++    C.size_logged = 1;
++    printf("cedar: picture %dx%d crop l=%d t=%d r=%d b=%d -> visible %dx%d\n",
++           latest->nWidth, latest->nHeight, latest->nLeftOffset,
++           latest->nTopOffset, latest->nRightOffset, latest->nBottomOffset,
++           vw, vh);
++    fflush(stdout);
++  }
++  if (vw > C.cfg.width || vh > C.cfg.height) {
 +    /* The stream grew: let the rebuild path below take over. */
 +    cedar_return_picture(C.dec, latest);
 +    C.no_picture_run = STALL_FRAMES;
